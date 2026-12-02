@@ -8,8 +8,11 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib.colors import ListedColormap
+from matplotlib.colors import ListedColormap, Normalize
 from matplotlib.ticker import MaxNLocator
+from matplotlib.transforms import Bbox
+from mpl_toolkits.mplot3d import proj3d
+from scipy.signal import resample
 
 COLORS = {"ngf": "#191919", 1: "#f47230", 2: "#257de0"}
 MARKERS = {1: "s", 2: "o"}
@@ -164,6 +167,77 @@ def vorticity_figure(store, dimension, degree=2, filename="fig6_evolucion_ns"):
     _save(store, figure, filename)
 
 
+def torus_figure(store, dimension, degree=2, filename="fig6_evolucion_ns_toro",
+                 major=2.2, minor=1.0, elevation=34, azimuth=180, center=60, upsample=3):
+    """La vorticidad GLSF de vorticity_figure dibujada sobre un toro de revolución en R^3.
+
+    El rectángulo periódico [0, Lx) x [0, Ly) se pega por lados opuestos: x da la vuelta
+    alrededor del hueco y y alrededor del tubo. El centro del rectángulo queda en la parte
+    de arriba y de frente del tubo (ángulo `center` en grados). La superficie estira y
+    encoge distancias, así que la figura muestra cómo se pegan los bordes, no longitudes
+    ni áreas. La escala de color es la de las dos primeras filas de vorticity_figure.
+    """
+    data = _load(store, f"ns_N{dimension}_d{degree}_trayectorias")
+    if data is None:
+        return
+    frames = data["frames"]
+    limit = np.nanmax(np.abs(frames["ngf"]))
+    # Interpolación trigonométrica (FFT) a una malla más fina para que la superficie no se
+    # vea facetada. La vorticidad es una suma finita de senos y cosenos que la malla
+    # original resuelve, así que la interpolación no altera el campo.
+    values = frames["glsf"]
+    values = resample(resample(values, upsample * values.shape[1], axis=1),
+                      upsample * values.shape[2], axis=2)
+    x0, x1, y0, y1 = data["extent"]
+    nx, ny = values.shape[1:]
+    # Cierra la malla periódica repitiendo la primera fila y columna.
+    x = np.linspace(x0, x1, nx + 1)
+    y = np.linspace(y0, y1, ny + 1)
+    phi = 2 * np.pi * (x - x0) / (x1 - x0)
+    theta = 2 * np.pi * (y - (y0 + y1) / 2) / (y1 - y0) + np.radians(center)
+    P, T = np.meshgrid(phi, theta, indexing="ij")
+    X = (major + minor * np.cos(T)) * np.cos(P)
+    Y = (major + minor * np.cos(T)) * np.sin(P)
+    Z = minor * np.sin(T)
+    # Sombreado suave para que se lea el volumen sin alterar mucho los colores.
+    normal = np.stack((np.cos(T) * np.cos(P), np.cos(T) * np.sin(P), np.sin(T)), axis=-1)
+    light = np.array([np.cos(np.radians(azimuth)), np.sin(np.radians(azimuth)), 1.2])
+    brightness = 0.78 + 0.22 * np.clip(normal @ (light / np.linalg.norm(light)), 0, 1)
+    norm = Normalize(-limit, limit)
+    cmap = plt.get_cmap("RdBu_r")
+    columns = len(frames["times"])
+    figure = plt.figure(figsize=(WIDTH, 1.75))
+    axes = []
+    for k in range(columns):
+        ax = figure.add_subplot(1, columns, k + 1, projection="3d")
+        colors = cmap(norm(np.pad(values[k], ((0, 1), (0, 1)), mode="wrap")))
+        colors[..., :3] *= brightness[..., None]
+        ax.plot_surface(X, Y, Z, facecolors=colors, rstride=1, cstride=1, linewidth=0,
+                        antialiased=False, shade=False, rasterized=True)
+        ax.view_init(elev=elevation, azim=azimuth)
+        ax.set_box_aspect((1, 1, minor / (major + minor)), zoom=1.45)
+        ax.set_axis_off()
+        ax.set_title(f"$t={frames['times'][k]:.2g}$", y=0.92)
+        axes.append(ax)
+    figure.subplots_adjust(left=0, right=0.9, bottom=-0.12, top=1.0, wspace=0)
+    cax = figure.add_axes([0.915, 0.22, 0.012, 0.56])
+    figure.colorbar(plt.cm.ScalarMappable(norm=norm, cmap=cmap), cax=cax, format="%.2f")
+    # Los ejes 3D reservan un margen vacío; se recorta a lo que realmente se dibuja.
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    boxes = [cax.get_tightbbox(renderer)]
+    for ax in axes:
+        px, py, _ = proj3d.proj_transform(X.ravel(), Y.ravel(), Z.ravel(), ax.get_proj())
+        corners = ax.transData.transform(np.column_stack((px, py)))
+        boxes += [Bbox([corners.min(axis=0), corners.max(axis=0)]),
+                  ax.title.get_window_extent(renderer)]
+    box = Bbox.union(boxes).transformed(figure.dpi_scale_trans.inverted()).padded(0.02)
+    for extension in ("pdf", "png"):
+        figure.savefig(os.path.join(store.figures, f"{filename}.{extension}"), bbox_inches=box)
+    plt.close(figure)
+    print(f"  figura {filename}")
+
+
 # ---------------------------------------------------------------------------
 # Error temporal
 # ---------------------------------------------------------------------------
@@ -305,6 +379,7 @@ def all_figures(store, dimensions, sweeps):
     radial_figure(store, ("kdv", "ns"), sweeps)
     profiles_figure(store, ("kdv",), dimensions, degree_of, "fig6_evolucion_kdv")
     vorticity_figure(store, dimensions["ns"])
+    torus_figure(store, dimensions["ns"])
     temporal_figure(store, ("kdv", "ns"), dimensions, (1, 2), "fig6_temporal_no_lineal")
     cost_figure(store, ("calor", "onda", "kdv", "ns"), dimensions, degree_of)
     evaluation_figure(store, ("calor", "onda", "kdv", "ns"), sweeps, degrees_of)
