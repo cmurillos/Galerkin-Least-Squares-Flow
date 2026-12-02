@@ -96,7 +96,7 @@ def radial_figure(store, names, sweeps, filename="fig6_radial"):
                 ax.semilogy(data["fraction"], np.maximum(data["relative_error"], 1e-17),
                             color=shade, linewidth=1.3, label=f"$N={r['dimension']}$")
             ax.set_title(f"{LABELS[name]}, {_degree_label(degree)}")
-            ax.set_xlabel("$r/R$")
+            ax.set_xlabel(r"$\rho/R$")
             if column == 0:
                 ax.set_ylabel("error radial relativo")
             ax.legend(frameon=False, fontsize=6.5, ncol=2, loc="lower right" if degree == 1 else "upper left")
@@ -416,7 +416,7 @@ DIVERGING = ("RdBu", "PuOr", "BrBG")
 
 
 def _surface_figure(store, grids, filename, quantity, title, palette, bar_label,
-                    ylabel="puntos de cuadratura $Q$"):
+                    ylabel="puntos de cuadratura $|Q|$"):
     figure, axes = plt.subplots(2, 2, figsize=(WIDTH, 5.2), constrained_layout=True)
     for ax, name in zip(axes.ravel(), SURFACE_NAMES):
         if name not in grids:
@@ -487,7 +487,7 @@ def surface_figures(store, grids):
                     "PuOr", speed, ylabel="estados por lote")
     _surface_figure(store, grids, "fig6_sup_memoria", _memory_mesh,
                     "Memoria según $N$ y la malla (mayor que 1: ventaja de GLSF)",
-                    "BrBG", r"$M_{\mathrm{NGF}}\,/\,M_{\mathrm{GLSF}}$")
+                    "BrBG", r"$\mathrm{mem}_{\mathrm{NGF}}\,/\,\mathrm{mem}_{\mathrm{GLSF}}$")
     _surface_figure(store, grids, "fig6_sup_preparacion", _preparation_mesh,
                     "Tiempo de ajuste de GLSF según $N$ y la malla",
                     "magma_r", r"$t_{\mathrm{ajuste}}$ [s]")
