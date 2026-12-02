@@ -9,6 +9,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.colors import ListedColormap
+from matplotlib.ticker import MaxNLocator
 
 COLORS = {"ngf": "#191919", 1: "#f47230", 2: "#257de0"}
 MARKERS = {1: "s", 2: "o"}
@@ -52,7 +53,7 @@ def field_figure(store, names, dimensions, sweeps, degrees, filename):
         for degree in degrees:
             data = _load(store, f"{name}_N{dimensions[name]}_d{degree}_muestras")
             if data is not None:
-                top.loglog(data["n"] / data["features"], data["relative_error"],
+                top.loglog(data["n"] / data["features"], data["relative_error"],  # = nN/m_d
                            marker=MARKERS[degree], markersize=4, color=COLORS[degree],
                            label=_degree_label(degree))
             rows = [_load(store, f"{name}_N{N}_d{degree}_dimension") for N in sweeps[name]]
@@ -62,7 +63,7 @@ def field_figure(store, names, dimensions, sweeps, degrees, filename):
                                 marker=MARKERS[degree], markersize=4, color=COLORS[degree],
                                 label=_degree_label(degree))
         top.set_title(f"{LABELS[name]}, $N={dimensions[name]}$")
-        top.set_xlabel("$n/m$  (estados / funciones de ajuste)")
+        top.set_xlabel("$nN/m_d$  (ecuaciones por incógnita)")
         bottom.set_xlabel("$N$")
         if column == 0:
             top.set_ylabel("error relativo del campo")
@@ -160,7 +161,6 @@ def vorticity_figure(store, dimension, degree=2, filename="fig6_evolucion_ns"):
                 ax.set_ylabel(title, fontsize=8)
         figure.colorbar(image, ax=axes[row, :].tolist(), shrink=0.85, pad=0.01,
                         format="%.0e" if row == 2 else "%.2f")
-    figure.suptitle(f"Vorticidad, Navier--Stokes 2D, $N={dimension}$", fontsize=9)
     _save(store, figure, filename)
 
 
@@ -271,7 +271,7 @@ def summary_table(store, names, dimensions, degrees_of):
             final = traj["error"][:, -1]
             rows.append({
                 "ecuacion": LABELS[name], "N": N, "grado": degree,
-                "m": int(samples["features"]),
+                "m": int(samples["features"]) * N,  # m_d = N binom(N+d, d) campos base
                 "error_campo": float(samples["relative_error"][-1]),
                 "error_final_max": float(np.nanmax(final)) if np.isfinite(final).any() else None,
                 "salidas_bola": sum(e is not None for e in traj["exit_times"]),
@@ -281,7 +281,7 @@ def summary_table(store, names, dimensions, degrees_of):
             })
     store.summary("resumen", rows)
     lines = [r"\begin{tabular}{lrrrrrrrr}", r"\hline",
-             r"Ecuación & $N$ & $d$ & $m$ & $p$ [s] & $\tau_{\mathrm{NGF}}$ [s] & "
+             r"Ecuación & $N$ & $d$ & $m_d$ & $p$ [s] & $\tau_{\mathrm{NGF}}$ [s] & "
              r"$\tau_{\mathrm{GLSF}}$ [s] & $q^\star$ & error final \\", r"\hline"]
     for r in rows:
         q = "$\\infty$" if not math.isfinite(r["q_star"]) else str(r["q_star"])
@@ -432,7 +432,7 @@ def _surface_figure(store, grids, filename, quantity, title, palette, bar_label,
         ax.set_title(f"{LABELS[name]} (grado {EXACT[name]})")
         ax.set_xlabel("$N$")
         ax.set_ylabel(ylabel)
-    figure.suptitle(title, fontsize=9)
+        ax.xaxis.set_major_locator(MaxNLocator(nbins=5, integer=True, min_n_ticks=4))
     _save(store, figure, filename)
 
 
