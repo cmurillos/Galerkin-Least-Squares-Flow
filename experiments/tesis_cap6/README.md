@@ -45,9 +45,9 @@ Para cada ecuación, con el grado que reproduce el campo, un barrido denso en $N
 (número de puntos de cuadratura $Q$) mide el tiempo por evaluación de NGF, la memoria de sus tablas
 y la preparación $p$ de GLSF; otro barrido en $N$ y en el tamaño del lote mide los segundos por
 estado de NGF y GLSF. El tiempo por evaluación de GLSF depende solo de $N$ y del grado, así que se
-mide una vez por $N$. En Navier–Stokes, con mallas finas y $N$ grande, NGF deja de usar su
-evaluación factorizada (límite `max_intermediate_entries` por defecto); esos puntos se marcan y en
-ellos no se ajusta GLSF.
+mide una vez por $N$. En Navier–Stokes las mallas llegan hasta 28×21 para que NGF conserve su
+evaluación factorizada (límite `max_intermediate_entries` por defecto) en toda la grilla, hasta
+$N = 56$; si algún punto la pierde, se marca y en él no se ajusta GLSF.
 
 ## Uso
 

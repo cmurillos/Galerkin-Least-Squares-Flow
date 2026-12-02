@@ -586,18 +586,20 @@ def run_dimensions(store, name, dimensions, degrees, factor):
 EXACT_DEGREE = {"calor": 1, "onda": 1, "kdv": 2, "ns": 2}  # grado que reproduce el campo
 
 SURFACE_GRIDS = {
-    "calor": {"N": [4, 8, 12, 16, 24, 32, 40, 48, 56, 64],
+    "calor": {"N": [4, 8, 12, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128],
               "mallas": [64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048],
               "lotes": [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024]},
-    "onda": {"N": [4, 8, 12, 16, 24, 32, 40, 48, 56, 64],
+    "onda": {"N": [4, 8, 12, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128],
              "mallas": [64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048],
              "lotes": [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024]},
-    "kdv": {"N": [4, 8, 12, 16, 20, 24, 28, 32, 40, 48, 56, 64],
+    "kdv": {"N": [4, 8, 12, 16, 20, 24, 28, 32, 40, 48, 56, 64, 72, 80],
             "mallas": [128, 192, 256, 384, 512, 768, 1024, 1536, 2048],
             "lotes": [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024]},
-    "ns": {"N": [4, 8, 12, 16, 20, 24, 28, 32, 36, 40],
-           "mallas": [(12, 9), (16, 12), (20, 15), (24, 18), (28, 21), (32, 24), (40, 30), (48, 36)],
-           "lotes": [1, 2, 4, 8, 16, 32, 64, 128, 256]},
+    # NS: mallas hasta 28x21 para que NGF conserve su evaluación factorizada hasta N = 56
+    "ns": {"N": [4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56],
+           "mallas": [(12, 9), (16, 12), (20, 15), (24, 18), (28, 21)],
+           "lotes": [1, 2, 4, 8, 16, 32, 64, 128, 256],
+           "malla_lote": (28, 21)},
 }
 
 
@@ -625,9 +627,9 @@ def evaluation_time(function, states, repeats):
     return seconds / len(states)
 
 
-def unit_batch(name, dimension, batches, factor, repeats=5):
-    """Malla por defecto: segundos por estado de NGF y GLSF según el tamaño del lote."""
-    problem = BUILDERS[name](dimension)
+def unit_batch(name, dimension, batches, factor, mesh=None, repeats=5):
+    """Segundos por estado de NGF y GLSF según el tamaño del lote (malla por defecto o `mesh`)."""
+    problem = BUILDERS[name](dimension) if mesh is None else build_on_mesh(name, dimension, mesh)
     degree = EXACT_DEGREE[name]
     radius = initial_radius(problem)
     features = feature_count(dimension, degree)
@@ -639,7 +641,9 @@ def unit_batch(name, dimension, batches, factor, repeats=5):
         glsf.append(evaluation_time(flow.velocity, states, repeats))
     return {"dimension": dimension, "degree": degree, "features": features,
             "batches": np.asarray(batches), "eval_ngf": np.asarray(ngf),
-            "eval_glsf": np.asarray(glsf), "glsf_bytes": glsf_bytes(flow)}
+            "eval_glsf": np.asarray(glsf), "glsf_bytes": glsf_bytes(flow),
+            "Q": problem.field.quadrature_size,
+            "factored": problem.field._factored_action_plan is not None}
 
 
 def unit_mesh(name, dimension, mesh, factor, repeats=3):
@@ -677,7 +681,8 @@ def run_surfaces(store, name, grid, factor):
     print(f"{name}  superficies: {len(grid['N'])} valores de N x {len(grid['mallas'])} mallas")
     for dimension in grid["N"]:
         store.run(f"{name}_lote_N{dimension}",
-                  lambda: unit_batch(name, dimension, grid["lotes"], factor))
+                  lambda: unit_batch(name, dimension, grid["lotes"], factor,
+                                     grid.get("malla_lote")))
         for mesh in grid["mallas"]:
             store.run(f"{name}_malla_N{dimension}_M{mesh_label(mesh)}",
                       lambda: unit_mesh(name, dimension, mesh, factor))

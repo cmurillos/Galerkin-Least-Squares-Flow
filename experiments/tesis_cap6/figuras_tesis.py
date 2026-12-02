@@ -396,23 +396,26 @@ def _power_label(value):
     return f"$10^{{{k}}}$" if mantissa == 1 else f"${mantissa}\\times10^{{{k}}}$"
 
 
-def _panel_scale(values, diverging):
+def _panel_scale(values, palette):
     finite = values[np.isfinite(values)]
     vmin, vmax = (float(finite.min()), float(finite.max())) if len(finite) else (0.0, 1.0)
     if vmax - vmin < 0.2:
         vmin, vmax = vmin - 0.1, vmax + 0.1
-    if diverging:
+    if palette in DIVERGING:
         # Divergente centrada en 10^0 = 1 y simétrica en décadas; se recorta al rango del panel,
-        # así el blanco siempre significa "igual" y la intensidad, el mismo factor a cada lado.
+        # así el color neutro siempre significa "igual" y la intensidad, el mismo factor a cada lado.
         limit = max(abs(vmin), abs(vmax))
         positions = np.linspace((vmin + limit) / (2 * limit), (vmax + limit) / (2 * limit), 256)
-        cmap = ListedColormap(plt.get_cmap("RdBu")(positions))
+        cmap = ListedColormap(plt.get_cmap(palette)(positions))
     else:
-        cmap = plt.get_cmap("magma_r")
+        cmap = plt.get_cmap(palette)
     return plt.Normalize(vmin=vmin, vmax=vmax), cmap, vmin, vmax
 
 
-def _surface_figure(store, grids, filename, quantity, title, diverging,
+DIVERGING = ("RdBu", "PuOr", "BrBG")
+
+
+def _surface_figure(store, grids, filename, quantity, title, palette, bar_label,
                     ylabel="puntos de cuadratura $Q$"):
     figure, axes = plt.subplots(2, 2, figsize=(WIDTH, 5.2), constrained_layout=True)
     for ax, name in zip(axes.ravel(), SURFACE_NAMES):
@@ -420,11 +423,12 @@ def _surface_figure(store, grids, filename, quantity, title, diverging,
             ax.set_visible(False)
             continue
         x, y, values, factored, ylog = quantity(store, name, grids[name])
-        norm, cmap, vmin, vmax = _panel_scale(values, diverging)
+        norm, cmap, vmin, vmax = _panel_scale(values, palette)
         image = _draw_map(ax, x, y, values, norm, cmap, ylog)
         if factored is not None:
             _mark_unfactored(ax, x, y, factored)
-        _decade_colorbar(figure, image, ax, vmin, vmax)
+        bar = _decade_colorbar(figure, image, ax, vmin, vmax)
+        bar.set_label(bar_label, fontsize=8)
         ax.set_title(f"{LABELS[name]} (grado {EXACT[name]})")
         ax.set_xlabel("$N$")
         ax.set_ylabel(ylabel)
@@ -470,12 +474,20 @@ def _speedup_batch(store, name, grid):
 
 
 def surface_figures(store, grids):
+    """Cuatro figuras, cada una con su propia paleta y el mismo estilo de barra:
+    título = qué se mide y contra qué; barra = símbolo de la magnitud (y unidad si la tiene).
+    En las razones, mayor que 1 es ventaja de GLSF y el color neutro marca la igualdad."""
     print("Superficies")
-    speed = r"Aceleración por evaluación $e_{\mathrm{NGF}}/e_{\mathrm{GLSF}}$ (mayor que 1: GLSF más rápido)"
-    _surface_figure(store, grids, "fig6_sup_aceleracion", _speedup_mesh, speed, True)
-    _surface_figure(store, grids, "fig6_sup_preparacion", _preparation_mesh,
-                    "Tiempo de ajuste de GLSF [s]", False)
+    speed = r"$e_{\mathrm{NGF}}\,/\,e_{\mathrm{GLSF}}$"
+    _surface_figure(store, grids, "fig6_sup_aceleracion", _speedup_mesh,
+                    "Aceleración por evaluación según $N$ y la malla (mayor que 1: ventaja de GLSF)",
+                    "RdBu", speed)
+    _surface_figure(store, grids, "fig6_sup_lote", _speedup_batch,
+                    "Aceleración por evaluación según $N$ y el lote (mayor que 1: ventaja de GLSF)",
+                    "PuOr", speed, ylabel="estados por lote")
     _surface_figure(store, grids, "fig6_sup_memoria", _memory_mesh,
-                    "Memoria de NGF / memoria de GLSF (mayor que 1: GLSF ocupa menos)", True)
-    _surface_figure(store, grids, "fig6_sup_lote", _speedup_batch, speed, True,
-                    ylabel="estados por lote")
+                    "Memoria según $N$ y la malla (mayor que 1: ventaja de GLSF)",
+                    "BrBG", r"$M_{\mathrm{NGF}}\,/\,M_{\mathrm{GLSF}}$")
+    _surface_figure(store, grids, "fig6_sup_preparacion", _preparation_mesh,
+                    "Tiempo de ajuste de GLSF según $N$ y la malla",
+                    "magma_r", r"$t_{\mathrm{ajuste}}$ [s]")
