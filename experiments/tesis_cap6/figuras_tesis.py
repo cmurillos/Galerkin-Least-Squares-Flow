@@ -8,6 +8,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.colors import ListedColormap
 
 COLORS = {"ngf": "#191919", 1: "#f47230", 2: "#257de0"}
 MARKERS = {1: "s", 2: "o"}
@@ -308,3 +309,173 @@ def all_figures(store, dimensions, sweeps):
     cost_figure(store, ("calor", "onda", "kdv", "ns"), dimensions, degree_of)
     evaluation_figure(store, ("calor", "onda", "kdv", "ns"), sweeps, degrees_of)
     return summary_table(store, ("calor", "onda", "kdv", "ns"), dimensions, degrees_of)
+
+
+# ---------------------------------------------------------------------------
+# Superficies (mapas de color con curvas de nivel)
+# ---------------------------------------------------------------------------
+
+SURFACE_NAMES = ("calor", "onda", "kdv", "ns")
+EXACT = {"calor": 1, "onda": 1, "kdv": 2, "ns": 2}
+
+
+def _mesh_label(mesh):
+    return f"{mesh[0]}x{mesh[1]}" if isinstance(mesh, (tuple, list)) else str(mesh)
+
+
+def _edges(values, log):
+    v = np.log10(values) if log else np.asarray(values, dtype=float)
+    middle = (v[1:] + v[:-1]) / 2
+    e = np.concatenate(([v[0] - (middle[0] - v[0])], middle, [v[-1] + (v[-1] - middle[-1])]))
+    return 10 ** e if log else e
+
+
+def _mesh_table(store, name, grid):
+    """Matrices [mallas, N] con lo medido en cada punto de la grilla."""
+    Ns, meshes = grid["N"], grid["mallas"]
+    keys = ("Q", "eval_ngf", "ngf_bytes", "preparation_seconds", "fit_seconds", "factored")
+    table = {k: np.full((len(meshes), len(Ns)), np.nan) for k in keys}
+    for j, N in enumerate(Ns):
+        for i, mesh in enumerate(meshes):
+            r = _load(store, f"{name}_malla_N{N}_M{_mesh_label(mesh)}")
+            if r is None or "error" in r:
+                continue
+            for k in keys:
+                table[k][i, j] = float(r[k])
+    batch = {N: _load(store, f"{name}_lote_N{N}") for N in Ns}
+    return table, batch
+
+
+def _q_axis(table):
+    """Q de cada malla (todas las N comparten la malla, se toma la mediana por fila)."""
+    return np.nanmedian(table["Q"], axis=1)
+
+
+def _draw_map(ax, x, y, values, norm, cmap, ylog):
+    X, Y = _edges(x, False), _edges(y, ylog)
+    image = ax.pcolormesh(X, Y, np.ma.masked_invalid(values), cmap=cmap, norm=norm,
+                          shading="flat", edgecolors="face", linewidth=0)
+    if ylog:
+        ax.set_yscale("log")
+    ax.set_xlim(X[0], X[-1])
+    ax.set_ylim(Y[0], Y[-1])
+    ax.set_facecolor("#e6e6e6")  # puntos sin dato (no calculados) en gris claro
+    ax.grid(False)
+    return image
+
+
+def _mark_unfactored(ax, x, y, factored):
+    rows, cols = np.where(factored == 0)
+    if len(rows):
+        ax.scatter(np.asarray(x)[cols], np.asarray(y)[rows], marker="x", s=10,
+                   color="#191919", linewidths=0.7, label="NGF sin evaluación factorizada")
+        ax.legend(frameon=False, fontsize=6, loc="lower right")
+
+
+def _decade_colorbar(figure, image, ax, vmin, vmax):
+    """Barra de color de un panel: una marca por década (10^k) y marcas menores en 2..9 x 10^k."""
+    bar = figure.colorbar(image, ax=ax, fraction=0.06, pad=0.03, aspect=22)
+    major = list(range(math.ceil(vmin), math.floor(vmax) + 1))
+    if len(major) < 2:  # rango menor que una década: marcas en 1, 2 y 5 x 10^k
+        major = [k + math.log10(m) for k in range(math.floor(vmin), math.ceil(vmax) + 1)
+                 for m in (1, 2, 5) if vmin <= k + math.log10(m) <= vmax]
+    bar.set_ticks(major)
+    bar.set_ticklabels([_power_label(v) for v in major])
+    minor = [k + math.log10(m) for k in range(math.floor(vmin), math.ceil(vmax) + 1)
+             for m in range(2, 10) if vmin <= k + math.log10(m) <= vmax]
+    bar.ax.yaxis.set_ticks(minor, minor=True)
+    bar.ax.tick_params(which="minor", length=2, width=0.5)
+    bar.ax.tick_params(which="major", length=3.5, labelsize=7)
+    bar.outline.set_linewidth(0.5)
+    return bar
+
+
+def _power_label(value):
+    k = math.floor(value + 1e-9)
+    mantissa = round(10 ** (value - k))
+    return f"$10^{{{k}}}$" if mantissa == 1 else f"${mantissa}\\times10^{{{k}}}$"
+
+
+def _panel_scale(values, diverging):
+    finite = values[np.isfinite(values)]
+    vmin, vmax = (float(finite.min()), float(finite.max())) if len(finite) else (0.0, 1.0)
+    if vmax - vmin < 0.2:
+        vmin, vmax = vmin - 0.1, vmax + 0.1
+    if diverging:
+        # Divergente centrada en 10^0 = 1 y simétrica en décadas; se recorta al rango del panel,
+        # así el blanco siempre significa "igual" y la intensidad, el mismo factor a cada lado.
+        limit = max(abs(vmin), abs(vmax))
+        positions = np.linspace((vmin + limit) / (2 * limit), (vmax + limit) / (2 * limit), 256)
+        cmap = ListedColormap(plt.get_cmap("RdBu")(positions))
+    else:
+        cmap = plt.get_cmap("magma_r")
+    return plt.Normalize(vmin=vmin, vmax=vmax), cmap, vmin, vmax
+
+
+def _surface_figure(store, grids, filename, quantity, title, diverging,
+                    ylabel="puntos de cuadratura $Q$"):
+    figure, axes = plt.subplots(2, 2, figsize=(WIDTH, 5.2), constrained_layout=True)
+    for ax, name in zip(axes.ravel(), SURFACE_NAMES):
+        if name not in grids:
+            ax.set_visible(False)
+            continue
+        x, y, values, factored, ylog = quantity(store, name, grids[name])
+        norm, cmap, vmin, vmax = _panel_scale(values, diverging)
+        image = _draw_map(ax, x, y, values, norm, cmap, ylog)
+        if factored is not None:
+            _mark_unfactored(ax, x, y, factored)
+        _decade_colorbar(figure, image, ax, vmin, vmax)
+        ax.set_title(f"{LABELS[name]} (grado {EXACT[name]})")
+        ax.set_xlabel("$N$")
+        ax.set_ylabel(ylabel)
+    figure.suptitle(title, fontsize=9)
+    _save(store, figure, filename)
+
+
+def _speedup_mesh(store, name, grid):
+    table, batch = _mesh_table(store, name, grid)
+    glsf = np.array([batch[N]["eval_glsf"][list(batch[N]["batches"]).index(256)]
+                     if batch[N] is not None and 256 in list(batch[N]["batches"]) else np.nan
+                     for N in grid["N"]])
+    values = np.log10(table["eval_ngf"] / glsf[None, :])
+    return np.asarray(grid["N"]), _q_axis(table), values, table["factored"], True
+
+
+def _preparation_mesh(store, name, grid):
+    """Tiempo total de System.fit (incluye construir el campo NGF de referencia)."""
+    table, _ = _mesh_table(store, name, grid)
+    values = np.log10(table["fit_seconds"])
+    return np.asarray(grid["N"]), _q_axis(table), values, table["factored"], True
+
+
+def _memory_mesh(store, name, grid):
+    table, batch = _mesh_table(store, name, grid)
+    glsf = np.array([batch[N]["glsf_bytes"] if batch[N] is not None else np.nan for N in grid["N"]])
+    values = np.log10(table["ngf_bytes"] / glsf[None, :])
+    return np.asarray(grid["N"]), _q_axis(table), values, None, True
+
+
+def _speedup_batch(store, name, grid):
+    Ns, lotes = grid["N"], grid["lotes"]
+    values = np.full((len(lotes), len(Ns)), np.nan)
+    for j, N in enumerate(Ns):
+        r = _load(store, f"{name}_lote_N{N}")
+        if r is None:
+            continue
+        for i, b in enumerate(lotes):
+            if b in list(r["batches"]):
+                k = list(r["batches"]).index(b)
+                values[i, j] = np.log10(r["eval_ngf"][k] / r["eval_glsf"][k])
+    return np.asarray(Ns), np.asarray(lotes, dtype=float), values, None, True
+
+
+def surface_figures(store, grids):
+    print("Superficies")
+    speed = r"Aceleración por evaluación $e_{\mathrm{NGF}}/e_{\mathrm{GLSF}}$ (mayor que 1: GLSF más rápido)"
+    _surface_figure(store, grids, "fig6_sup_aceleracion", _speedup_mesh, speed, True)
+    _surface_figure(store, grids, "fig6_sup_preparacion", _preparation_mesh,
+                    "Tiempo de ajuste de GLSF [s]", False)
+    _surface_figure(store, grids, "fig6_sup_memoria", _memory_mesh,
+                    "Memoria de NGF / memoria de GLSF (mayor que 1: GLSF ocupa menos)", True)
+    _surface_figure(store, grids, "fig6_sup_lote", _speedup_batch, speed, True,
+                    ylabel="estados por lote")

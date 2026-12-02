@@ -577,3 +577,107 @@ def run_dimensions(store, name, dimensions, degrees, factor):
         for degree in missing:
             store.run(f"{name}_N{dimension}_d{degree}_dimension",
                       lambda: unit_dimension(problem, degree, factor))
+
+
+# ---------------------------------------------------------------------------
+# Superficies de coste: (N, malla) y (N, tamaño del lote)
+# ---------------------------------------------------------------------------
+
+EXACT_DEGREE = {"calor": 1, "onda": 1, "kdv": 2, "ns": 2}  # grado que reproduce el campo
+
+SURFACE_GRIDS = {
+    "calor": {"N": [4, 8, 12, 16, 24, 32, 40, 48, 56, 64],
+              "mallas": [64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048],
+              "lotes": [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024]},
+    "onda": {"N": [4, 8, 12, 16, 24, 32, 40, 48, 56, 64],
+             "mallas": [64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048],
+             "lotes": [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024]},
+    "kdv": {"N": [4, 8, 12, 16, 20, 24, 28, 32, 40, 48, 56, 64],
+            "mallas": [128, 192, 256, 384, 512, 768, 1024, 1536, 2048],
+            "lotes": [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024]},
+    "ns": {"N": [4, 8, 12, 16, 20, 24, 28, 32, 36, 40],
+           "mallas": [(12, 9), (16, 12), (20, 15), (24, 18), (28, 21), (32, 24), (40, 30), (48, 36)],
+           "lotes": [1, 2, 4, 8, 16, 32, 64, 128, 256]},
+}
+
+
+def mesh_label(mesh):
+    return f"{mesh[0]}x{mesh[1]}" if isinstance(mesh, tuple) else str(mesh)
+
+
+def build_on_mesh(name, dimension, mesh):
+    if name == "ns":
+        return navier_stokes_problem(dimension, nx=mesh[0], ny=mesh[1])
+    return BUILDERS[name](dimension, cells=mesh)
+
+
+def glsf_bytes(flow):
+    """Bytes de los coeficientes que guarda el flujo ajustado."""
+    d = flow._dynamics
+    tensors = [t for t in (d._bias, d._weight, d._orthogonal_coefficients) if t is not None]
+    return sum(t.numel() * t.element_size() for t in tensors)
+
+
+def evaluation_time(function, states, repeats):
+    with torch.no_grad():
+        function(states)  # calentamiento
+        _, seconds = timed(lambda: function(states), repeats)
+    return seconds / len(states)
+
+
+def unit_batch(name, dimension, batches, factor, repeats=5):
+    """Malla por defecto: segundos por estado de NGF y GLSF según el tamaño del lote."""
+    problem = BUILDERS[name](dimension)
+    degree = EXACT_DEGREE[name]
+    radius = initial_radius(problem)
+    features = feature_count(dimension, degree)
+    flow, _ = fit(problem, radius, degree, int(math.ceil(factor * features)))
+    ngf, glsf = [], []
+    for batch in batches:
+        states = held_out_states(dimension, radius, batch, 99)
+        ngf.append(evaluation_time(problem.field, states, repeats))
+        glsf.append(evaluation_time(flow.velocity, states, repeats))
+    return {"dimension": dimension, "degree": degree, "features": features,
+            "batches": np.asarray(batches), "eval_ngf": np.asarray(ngf),
+            "eval_glsf": np.asarray(glsf), "glsf_bytes": glsf_bytes(flow)}
+
+
+def unit_mesh(name, dimension, mesh, factor, repeats=3):
+    """Un punto (N, malla): tiempo por evaluación de NGF, memoria de sus tablas y, si NGF
+    usa su evaluación factorizada, preparación p de GLSF (ajuste menos construcción)."""
+    try:
+        problem = build_on_mesh(name, dimension, mesh)
+    except (ValueError, RuntimeError) as error:
+        return {"dimension": dimension, "mesh": mesh_label(mesh), "error": str(error)}
+    field = problem.field
+    factored = field._factored_action_plan is not None
+    radius = initial_radius(problem)
+    batch = 256 if factored else 16  # sin factorizar, NGF evalúa por bloques de todos modos
+    states = held_out_states(dimension, radius, batch, 99)
+    result = {"dimension": dimension, "mesh": mesh_label(mesh), "Q": field.quadrature_size,
+              "factored": factored, "eval_ngf": evaluation_time(field, states, repeats),
+              "ngf_bytes": field.table_bytes, "build_seconds": problem.build_seconds,
+              "preparation_seconds": float("nan"), "fit_seconds": float("nan"),
+              "relative_error": float("nan")}
+    if factored:
+        degree = EXACT_DEGREE[name]
+        samples = int(math.ceil(factor * feature_count(dimension, degree)))
+        _, build = timed(lambda: GalerkinField(basis=problem.basis, weak=problem.weak,
+                                               quadrature=problem.quadrature, dtype=DTYPE))
+        flow, seconds = fit(problem, radius, degree, samples)
+        test = held_out_states(dimension, radius, 128, 1000)
+        relative, _, _ = field_errors(flow, problem, test)
+        result.update(preparation_seconds=max(seconds - build, 0.0), fit_seconds=seconds,
+                      relative_error=relative)
+    return result
+
+
+def run_surfaces(store, name, grid, factor):
+    """Barrido denso en N, malla y tamaño del lote para una ecuación."""
+    print(f"{name}  superficies: {len(grid['N'])} valores de N x {len(grid['mallas'])} mallas")
+    for dimension in grid["N"]:
+        store.run(f"{name}_lote_N{dimension}",
+                  lambda: unit_batch(name, dimension, grid["lotes"], factor))
+        for mesh in grid["mallas"]:
+            store.run(f"{name}_malla_N{dimension}_M{mesh_label(mesh)}",
+                      lambda: unit_mesh(name, dimension, mesh, factor))
