@@ -435,8 +435,8 @@ def unit_samples(problem, radius, degree, factors, seed=0, test_count=512):
             "radius": radius, "dimension": problem.dimension, "degree": degree}
 
 
-def unit_radial(flow, problem, levels=20, directions=128, seed=7, test_count=512):
-    """Error medio del campo sobre esferas de radio r = s R, s en [0, 0.95],
+def unit_radial(flow, problem, levels=34, directions=128, seed=7, test_count=512):
+    """Error medio del campo sobre esferas de radio r = s R, s en [0, 0.99],
     dividido por la escala RMS del campo en toda la bola."""
     radius = flow.radius
     test = held_out_states(problem.dimension, radius, test_count, seed + 2000)
@@ -444,7 +444,7 @@ def unit_radial(flow, problem, levels=20, directions=128, seed=7, test_count=512
     generator = torch.Generator().manual_seed(seed)
     xi = torch.randn(directions, problem.dimension, generator=generator)
     xi = xi / torch.linalg.vector_norm(xi, dim=1, keepdim=True)
-    fractions = np.linspace(0.0, 0.95, levels)
+    fractions = np.linspace(0.0, 0.99, levels)
     absolute = []
     for s in fractions:
         states = s * radius * xi
@@ -518,7 +518,7 @@ def unit_cost(flow, problem, base, fit_seconds, build_seconds, repeats=3, batch=
 
 
 def unit_dimension(problem, degree, factor, seed=0, test_count=512, repeats=3, batch=256):
-    """Para un N dado: error relativo del campo y tiempo por evaluación NGF/GLSF."""
+    """Para un N dado: error relativo del campo, error radial y tiempo por evaluación."""
     radius = initial_radius(problem)
     features = feature_count(problem.dimension, degree)
     samples = int(math.ceil(factor * features))
@@ -531,7 +531,8 @@ def unit_dimension(problem, degree, factor, seed=0, test_count=512, repeats=3, b
     return {"dimension": problem.dimension, "degree": degree, "features": features,
             "samples": samples, "relative_error": relative, "absolute_error": absolute,
             "fit_seconds": seconds, "build_seconds": problem.build_seconds,
-            "eval_ngf": eval_ngf / batch, "eval_glsf": eval_glsf / batch, "radius": radius}
+            "eval_ngf": eval_ngf / batch, "eval_glsf": eval_glsf / batch, "radius": radius,
+            "radial": unit_radial(flow, problem)}
 
 
 # ---------------------------------------------------------------------------
@@ -539,7 +540,7 @@ def unit_dimension(problem, degree, factor, seed=0, test_count=512, repeats=3, b
 # ---------------------------------------------------------------------------
 
 def run_principal(store, name, dimension, degrees, sample_factors, main_factor):
-    """Bloque principal de una ecuación con N fijo: base, error vs n, radial,
+    """Bloque principal de una ecuación con N fijo: base, error vs n,
     trayectorias y coste para cada grado."""
     print(f"{name}  N={dimension}")
     problem = BUILDERS[name](dimension)
@@ -550,9 +551,9 @@ def run_principal(store, name, dimension, degrees, sample_factors, main_factor):
         dtag = f"{tag}_d{degree}"
         store.run(f"{dtag}_muestras",
                   lambda: unit_samples(problem, radius, degree, sample_factors))
-        pending = [s for s in ("radial", "trayectorias", "coste") if not store.has(f"{dtag}_{s}")]
+        pending = [s for s in ("trayectorias", "coste") if not store.has(f"{dtag}_{s}")]
         if not pending:
-            print(f"  [guardado] {dtag}_radial / _trayectorias / _coste")
+            print(f"  [guardado] {dtag}_trayectorias / _coste")
             continue
         samples = int(math.ceil(main_factor * feature_count(dimension, degree)))
         # Tiempo de construir el campo NGF justo antes del ajuste (System.fit lo vuelve a
@@ -560,13 +561,12 @@ def run_principal(store, name, dimension, degrees, sample_factors, main_factor):
         _, build = timed(lambda: GalerkinField(basis=problem.basis, weak=problem.weak,
                                                quadrature=problem.quadrature, dtype=DTYPE))
         flow, seconds = fit(problem, radius, degree, samples)
-        store.run(f"{dtag}_radial", lambda: unit_radial(flow, problem))
         store.run(f"{dtag}_trayectorias", lambda: unit_trajectories(flow, problem, base))
         store.run(f"{dtag}_coste", lambda: unit_cost(flow, problem, base, seconds, build))
 
 
 def run_dimensions(store, name, dimensions, degrees, factor):
-    """Barrido en N: error del campo y tiempo por evaluación."""
+    """Barrido en N: error del campo, error radial y tiempo por evaluación."""
     print(f"{name}  barrido N={list(dimensions)}")
     for dimension in dimensions:
         missing = [d for d in degrees if not store.has(f"{name}_N{dimension}_d{d}_dimension")]

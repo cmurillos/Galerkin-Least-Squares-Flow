@@ -75,22 +75,29 @@ def field_figure(store, names, dimensions, sweeps, degrees, filename):
 # Error radial
 # ---------------------------------------------------------------------------
 
-def radial_figure(store, names, dimensions, filename="fig6_radial"):
-    figure, axes = plt.subplots(1, len(names), figsize=(WIDTH, 2.4), squeeze=False)
+RAMPS = {1: "Oranges", 2: "Blues"}
+
+
+def radial_figure(store, names, sweeps, filename="fig6_radial"):
+    """Error radial relativo frente a r/R. Fila superior: grado 1; fila inferior: grado 2.
+    Una curva por N; el tono más oscuro corresponde al N mayor."""
+    figure, axes = plt.subplots(2, len(names), figsize=(WIDTH, 4.6), squeeze=False)
     for column, name in enumerate(names):
-        ax = axes[0, column]
-        for degree in (1, 2):
-            data = _load(store, f"{name}_N{dimensions[name]}_d{degree}_radial")
-            if data is None:
-                continue
-            values = np.maximum(data["relative_error"], 1e-17)
-            ax.semilogy(data["fraction"], values, marker=MARKERS[degree], markersize=3.5,
-                        color=COLORS[degree], label=_degree_label(degree))
-        ax.set_title(f"{LABELS[name]}, $N={dimensions[name]}$")
-        ax.set_xlabel("$r/R$")
-        if column == 0:
-            ax.set_ylabel("error radial relativo")
-        ax.legend(frameon=False)
+        for row, degree in enumerate((1, 2)):
+            ax = axes[row, column]
+            rows = [_load(store, f"{name}_N{N}_d{degree}_dimension") for N in sweeps[name]]
+            rows = [r for r in rows if r is not None and "radial" in r]
+            ramp = plt.get_cmap(RAMPS[degree])
+            for k, r in enumerate(rows):
+                shade = ramp(0.35 + 0.6 * k / max(len(rows) - 1, 1))
+                data = r["radial"]
+                ax.semilogy(data["fraction"], np.maximum(data["relative_error"], 1e-17),
+                            color=shade, linewidth=1.3, label=f"$N={r['dimension']}$")
+            ax.set_title(f"{LABELS[name]}, {_degree_label(degree)}")
+            ax.set_xlabel("$r/R$")
+            if column == 0:
+                ax.set_ylabel("error radial relativo")
+            ax.legend(frameon=False, fontsize=6.5, ncol=2, loc="lower right" if degree == 1 else "upper left")
     figure.tight_layout()
     _save(store, figure, filename)
 
@@ -294,7 +301,7 @@ def all_figures(store, dimensions, sweeps):
     profiles_figure(store, ("calor", "onda"), dimensions, degree_of, "fig6_evolucion_lineal")
     temporal_figure(store, ("calor", "onda"), dimensions, (1,), "fig6_temporal_lineal")
     field_figure(store, ("kdv", "ns"), dimensions, sweeps, (1, 2), "fig6_campo_no_lineal")
-    radial_figure(store, ("kdv", "ns"), dimensions)
+    radial_figure(store, ("kdv", "ns"), sweeps)
     profiles_figure(store, ("kdv",), dimensions, degree_of, "fig6_evolucion_kdv")
     vorticity_figure(store, dimensions["ns"])
     temporal_figure(store, ("kdv", "ns"), dimensions, (1, 2), "fig6_temporal_no_lineal")
