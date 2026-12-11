@@ -67,6 +67,8 @@ markers = ["cuda: requires a CUDA-capable PyTorch installation"]
 [tool.ruff]
 target-version = "py311"
 line-length = 100
+# Los experimentos de la tesis son cuadernos y guiones de análisis, no parte de la librería.
+extend-exclude = ["experiments"]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I"]
