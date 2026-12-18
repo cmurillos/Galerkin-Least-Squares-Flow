@@ -42,6 +42,7 @@ def main():
     held_out = 0.35 * held_out / torch.linalg.vector_norm(held_out, dim=-1, keepdim=True)
     print(f"Reduced dimension: {dimension}")
     print(f"Polynomial features per component: {flow.feature_count}")
+    print(f"Training field RMS error: {flow.training_rmse:.3e}")
     print(f"Held-out field RMS error: {flow.field_rmse(held_out):.3e}")
     print(f"Maximum trajectory error: {error:.3e}")
 
