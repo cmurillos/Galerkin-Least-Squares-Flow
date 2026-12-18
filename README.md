@@ -11,44 +11,108 @@ integrator.
 python -m pip install -e '.[dev]'
 python examples/burgers.py
 python examples/burgers.py --dimension 32
+python examples/sine_gordon.py
 python -m pytest
 ```
 
 The [Burgers example](examples/burgers.py) builds a weak form, fits a quadratic
-field, and compares its held-out velocities and trajectories with NGF.
+field, and compares its held-out velocities and trajectories with NGF. The
+[sine-Gordon example](examples/sine_gordon.py) fits degrees one, three and five
+of a non-polynomial field from one sample set and reports field and trajectory
+errors for each degree.
 
 ## Method
 
 For a reduced state \(z\) in the open ball of radius \(R\), let \(x=z/R\).
 The reference target is \(G_{N,Q}(Rx)/R\). GLSF fits its components in a common
-basis of polynomials of total degree at most one or two. Each scalar basis
-function multiplied by a coordinate vector gives one vector-valued basis
-function. The basis is orthonormal for normalized volume on the unit ball.
+basis of polynomials of total degree at most \(d\), for any \(d\ge 1\). Each
+scalar basis function multiplied by a coordinate vector gives one vector-valued
+basis function. The fitted velocity in the original coordinates is scaled by
+\(R\). Training requires state and velocity pairs.
+
+The basis is orthonormal for normalized volume on the unit ball. The moments of
+that measure are exact,
+
+\[
+\frac{1}{|B_N|}\int_{B_N} x^{2\beta}
+=\frac{\prod_i (2\beta_i-1)!!}{(N+2)(N+4)\cdots(N+2|\beta|)},
+\]
+
+and vanish when an exponent is odd, so the monomial Gram matrix is block
+diagonal by exponent parity. A Cholesky factorization of each block, with the
+monomials in graded order, gives the orthonormal basis. Its first
+\(\binom{N+k}{k}\) functions span the polynomials of degree at most \(k\). The
+factorization is computed once in double precision.
+
 The sampled problem is solved by blockwise QR with a shared design for all
 output components. The QR transforms the targets using Householder reflectors.
 Large CPU blocks can update the existing triangular factor directly.
 A triangular solve is used when a condition bound supports it, with a
-rank-revealing solve for the other cases. The fitted velocity in the original
-coordinates is scaled by \(R\). Training requires state and velocity pairs.
+rank-revealing solve for the other cases. The squared norm of the discarded
+residual is accumulated, so each fit reports its training error.
+
+Because the basis is nested, the leading columns of the triangular factor are
+the factorization for every lower degree. One factorization at the largest
+degree therefore gives the least-squares fits and training errors of all lower
+degrees.
+
+## Usage
 
 `System(basis=..., weak=..., radius=...)` fixes the Galerkin problem.
-`System.fit(degree=2, samples=..., batch_size=..., seed=...)` returns a fitted
-`Flow`. Use `velocity(z)` or `solve(z, times)` for reduced coordinates and
-`state(u0)` with `evolve(state, times)` for physical functions.
+`System.fit(degree=..., samples=..., batch_size=..., seed=...)` returns a fitted
+`Flow`. `System.fit_degrees(degrees, ...)` returns a dictionary of flows, one
+per degree, from one factorization. Use `velocity(z)` or `solve(z, times)` for
+reduced coordinates and `state(u0)` with `evolve(state, times)` for physical
+functions. `Flow.training_rmse` is the RMS Euclidean field error on the fitting
+states and `Flow.field_rmse(z)` the error on held-out states.
 
-The sample count must be at least the number of scalar basis functions.
-Larger sample sets can be processed in blocks. For degree two, the number
-of functions per output is \((N+1)(N+2)/2\). Blockwise QR stores the triangular
-factor and the current block. Its cost still increases with the basis size.
+Reference velocities are the expensive part of a fit. `System.sample(samples,
+seed=...)` returns `Samples(states, velocities)`, and
+`fit(data=samples)` or `fit_degrees(degrees, data=samples)` reuses them for any
+degree. `Samples` can also hold states from another source, such as reference
+trajectories, provided they lie in the open ball. With data, the sample count,
+device and dtype come from the data.
+
+The weak-form functions `sin`, `cos`, `exp`, `tanh`, `log` and `sqrt` are
+re-exported from NGF together with `grad` and `inner`.
+
+## Sample count
+
+Let \(K=\sup_{|x|\le 1}\sum_j \varphi_j(x)^2\) for the orthonormal basis
+\(\varphi_j\). The sum is radial, so \(K\) is evaluated on a fine radial grid
+and reported as `Flow.christoffel_bound`. Following Cohen, Davenport and
+Leviatan (2013), \(K\le \kappa\, n/\ln n\) with
+\(\kappa=(3\ln(3/2)-1)/(2+2r)\) gives a sampled Gram matrix within \(1/2\) of
+the identity with probability at least \(1-2n^{-r}\). When `samples` is
+omitted, `fit` uses the least such \(n\) for \(r=1\), which
+`System.recommended_samples(degree)` also returns. This is a conservative
+sufficient condition; smaller explicit counts are often accurate.
+
+For uniform volume sampling, \(K/m\) stays between about 1.2 and 2.6 for
+\(N\ge 4\) and moderate degrees, while it equals \(d+1\) for \(N=1\).
+
+## Size
+
+A fit of degree \(d\) in dimension \(N\) uses \(m=\binom{N+d}{d}\) functions per
+output component, and the triangular factor stores \(8m^2\) bytes. Blockwise QR
+stores that factor and the current block of `batch_size` rows of \(m\)
+features.
+
+| \(N\) | \(d=2\) | \(d=3\) | \(d=4\) | \(d=5\) |
+|---|---|---|---|---|
+| 8 | 45 | 165 | 495 (2 MB) | 1287 (13 MB) |
+| 16 | 153 | 969 (7 MB) | 4845 (179 MB) | 20349 (3.2 GB) |
+| 32 | 561 (2 MB) | 6545 (327 MB) | 58905 (26 GB) | — |
 
 The basis includes a constant term. The fitted field defines an autonomous
-local flow within the open ball. Its derivatives in time are computed directly
-from the fitted polynomial and supplied to the shared NGF Taylor integrator.
-NGF controls step acceptance and reports numerical contact with the boundary.
-CPU is the default device.
+local flow within the open ball. Its derivatives in time are computed by
+Taylor-series arithmetic on the monomials and supplied to the shared NGF Taylor
+integrator. NGF controls step acceptance and reports numerical contact with the
+boundary. CPU is the default device.
 
 ## Provenance
 
+Version 0.1.0 (commit `d9bb1cb`), cited by the thesis, fits degrees one and two.
 The unit-ball sampler and project layout are adapted from [Galerkin Neural
 Semigroup](https://github.com/cmurillos/Galerkin-Neural-Semigroup/tree/225018362787e12a0d5bafbcd49c145682721991).
 GLSF uses the [Apache 2.0 license](LICENSE). Adapted GNS material retains its

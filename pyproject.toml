@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "galerkin-least-squares-flow"
-version = "0.1.0"
+version = "0.2.0"
 description = "Galerkin-supervised local flows fitted by polynomial least squares"
 readme = "README.md"
 requires-python = ">=3.11"

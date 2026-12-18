@@ -1,6 +1,7 @@
 """Fit a polynomial reduced field and integrate its local flow."""
 
-from math import comb
+from dataclasses import dataclass
+from math import ceil, log
 
 import numpy as np
 import torch
@@ -12,11 +13,33 @@ from ._polynomials import _BallPolynomials
 from ._sampling import sample_unit_ball
 from ._validation import compute_device, floating_dtype, positive_integer, positive_real
 
+# Cohen, Davenport and Leviatan (2013): if K <= kappa n / ln n with
+# kappa = (3 ln(3/2) - 1) / (2 + 2 r), the sampled Gram matrix G satisfies
+# P(||G - I|| > 1/2) <= 2 n^(-r). The recommended sample count uses r = 1.
+_STABILITY_CONSTANT = (3 * log(1.5) - 1) / 4
 
-def _least_squares(blocks):
-    """Compress each block with QR before solving the remaining small system."""
-    triangular = transformed = None
+
+def _stable_sample_count(christoffel_bound, size):
+    """Return the least n >= size with n / ln n >= K / kappa."""
+    target = christoffel_bound / _STABILITY_CONSTANT
+    count = max(size, 3)
+    if count / log(count) >= target:
+        return count
+    estimate = float(max(count, target))
+    for _ in range(100):
+        estimate = target * log(estimate)
+    count = max(count, ceil(estimate) - 2)
+    while count / log(count) < target:
+        count += 1
+    return count
+
+
+def _compress(blocks):
+    """Compress each block with QR, keeping the squared norm of the discarded residual."""
+    triangular = transformed = residual = None
+    count = 0
     for features, targets in blocks:
+        count += len(features)
         if (
             triangular is not None
             and triangular.device.type == "cpu"
@@ -24,15 +47,31 @@ def _least_squares(blocks):
         ):
             merged = _merge_cpu_qr(triangular, transformed, features, targets)
             if merged is not None:
-                triangular, transformed = merged
+                triangular, transformed, tail = merged
+                residual = residual + tail.square().sum()
                 continue
         if triangular is not None:
             features = torch.cat((triangular, features), dim=0)
             targets = torch.cat((transformed, targets), dim=0)
         reflectors, factors = torch.geqrf(features)
-        count = len(factors)
-        triangular = reflectors[:count].triu()
-        transformed = torch.ormqr(reflectors, factors, targets, transpose=True)[:count]
+        rows = len(factors)
+        projected = torch.ormqr(reflectors, factors, targets, transpose=True)
+        triangular = reflectors[:rows].triu()
+        transformed = projected[:rows]
+        tail = projected[rows:].square().sum()
+        residual = tail if residual is None else residual + tail
+    if triangular is None:
+        raise ValueError("Provide at least one sample.")
+    return triangular, transformed, residual, count
+
+
+def _least_squares(blocks):
+    """Compress each block with QR before solving the remaining small system."""
+    triangular, transformed, _, _ = _compress(blocks)
+    return _solution(triangular, transformed)
+
+
+def _solution(triangular, transformed):
     solution = _solve_reduced(triangular, transformed)
     if not bool(torch.isfinite(solution).all()):
         raise FloatingPointError("The least-squares coefficients must be finite.")
@@ -52,10 +91,12 @@ def _merge_cpu_qr(triangular, transformed, features, targets):
     upper, reflectors, factors, info = factor(0, 64, upper, bottom, overwrite_a=1, overwrite_b=1)
     if info:
         raise RuntimeError(f"The block QR update failed with LAPACK status {info}.")
-    top, _, info = apply(0, reflectors, factors, top, rhs, trans="T", overwrite_a=1, overwrite_b=1)
+    top, rhs, info = apply(
+        0, reflectors, factors, top, rhs, trans="T", overwrite_a=1, overwrite_b=1
+    )
     if info:
         raise RuntimeError(f"The block QR transform failed with LAPACK status {info}.")
-    return torch.from_numpy(upper), torch.from_numpy(top)
+    return torch.from_numpy(upper), torch.from_numpy(top), torch.from_numpy(rhs)
 
 
 def _norm_bound(absolute):
@@ -94,13 +135,60 @@ def _solve_reduced(triangular, targets):
     return result.solution.to(triangular.device)
 
 
+@dataclass(frozen=True)
+class Samples:
+    """Reduced states and reference Galerkin velocities, both of shape [K, N].
+
+    The states lie in the open ball of the system radius. They may come from
+    ``System.sample`` or from any other source, such as reference trajectories.
+    """
+
+    states: torch.Tensor
+    velocities: torch.Tensor
+
+    def __post_init__(self):
+        for name in ("states", "velocities"):
+            value = getattr(self, name)
+            if not isinstance(value, torch.Tensor):
+                raise TypeError(f"{name} must be a torch tensor.")
+            if value.ndim != 2 or len(value) < 1:
+                raise ValueError(f"{name} must have shape [K,N] with K >= 1.")
+            if value.dtype not in (torch.float32, torch.float64):
+                raise ValueError(f"{name} must use torch.float32 or torch.float64.")
+            if not bool(torch.isfinite(value).all()):
+                raise ValueError(f"{name} must be finite.")
+        if self.states.shape != self.velocities.shape:
+            raise ValueError("states and velocities must have the same shape.")
+        if self.states.dtype != self.velocities.dtype:
+            raise ValueError("states and velocities must share dtype.")
+        if self.states.device != self.velocities.device:
+            raise ValueError("states and velocities must share device.")
+
+    def __len__(self):
+        return len(self.states)
+
+    @property
+    def dimension(self):
+        return self.states.shape[-1]
+
+    @property
+    def dtype(self):
+        return self.states.dtype
+
+    @property
+    def device(self):
+        return self.states.device
+
+
 class _PolynomialField:
-    def __init__(self, features, coefficients, radius):
+    def __init__(self, features, coefficients, radius, *, training_rmse=None, sample_count=None):
         self.features = features
         self.dimension = features.dimension
         self.radius = radius
         self.device = coefficients.device
         self.dtype = coefficients.dtype
+        self.training_rmse = training_rmse
+        self.sample_count = sample_count
         self._bias, self._weight = features.monomial_coefficients(coefficients)
         self._orthogonal_coefficients = None
         if not bool(torch.isfinite(self._bias).all() & torch.isfinite(self._weight).all()):
@@ -123,23 +211,13 @@ class _PolynomialField:
         self._states(states)
         return self.radius * self._unit_velocity(states / self.radius)
 
-    def _quadratics(self, left, right):
-        first, second = self.features._pairs
-        mixed = left.index_select(-1, first) * right.index_select(-1, second)
-        if left is not right:
-            mixed = (mixed + right.index_select(-1, first) * left.index_select(-1, second)) * 0.5
-        return torch.cat((mixed, left * right), dim=-1)
-
     def _unit_velocity(self, state):
         if self._orthogonal_coefficients is not None:
             return self.features(state) @ self._orthogonal_coefficients
-        features = state
-        if self.features.degree == 2:
-            features = torch.cat((state, self._quadratics(state, state)), dim=-1)
-        return linear(features, self._weight, self._bias)
+        return linear(self.features.monomials(state), self._weight, self._bias)
 
     def _taylor_jets(self, states, highest):
-        """Compute derivatives in time by the product rule for the fitted polynomial."""
+        """Compute derivatives in time by Taylor-series arithmetic on the monomials."""
         if self._orthogonal_coefficients is None:
             return self._polynomial_jets(states, highest)
         return None
@@ -147,27 +225,32 @@ class _PolynomialField:
     def _polynomial_jets(self, states, highest):
         self._states(states)
         unit = states / self.radius
-        velocity = self._unit_velocity(unit)
-        yield self.radius * velocity
-        if self.features.degree == 1:
-            for _ in range(1, highest):
-                velocity = linear(velocity, self._weight)
-                yield self.radius * velocity
-            return
-
-        derivatives = [unit, velocity]
-        for degree in range(1, highest):
-            # The Leibniz rule pairs derivatives with indices summing to degree.
-            quadratic = 2 * self._quadratics(unit, derivatives[-1])
-            for index in range(1, degree // 2 + 1):
-                other = degree - index
-                multiplicity = comb(degree, index) * (1 if other == index else 2)
-                quadratic = quadratic + multiplicity * self._quadratics(
-                    derivatives[index], derivatives[other]
+        # series[l][j] is the j-th Taylor coefficient in time of the degree-(l+1) monomials.
+        series = [[unit]]
+        for variables, parents in self.features._levels:
+            values = unit.index_select(-1, variables) * series[-1][0].index_select(-1, parents)
+            series.append([values])
+        scale = self.radius
+        for order in range(1, highest + 1):
+            features = torch.cat([level[-1] for level in series], dim=-1)
+            # Coefficient order-1 of the velocity; the derivative is (order-1)! times it.
+            velocity = linear(features, self._weight, self._bias if order == 1 else None)
+            yield scale * velocity
+            if order == highest:
+                return
+            scale = scale * order
+            series[0].append(velocity / order)
+            for level, (variables, parents) in enumerate(self.features._levels, start=1):
+                previous = series[level - 1]
+                # Cauchy product of x_i(t) and the parent monomial.
+                values = series[0][0].index_select(-1, variables) * previous[order].index_select(
+                    -1, parents
                 )
-            velocity = linear(torch.cat((derivatives[-1], quadratic), dim=-1), self._weight)
-            derivatives.append(velocity)
-            yield self.radius * velocity
+                for index in range(1, order + 1):
+                    values = values + series[0][index].index_select(-1, variables) * previous[
+                        order - index
+                    ].index_select(-1, parents)
+                series[level].append(values)
 
 
 class Flow(FunctionalFlow):
@@ -180,6 +263,20 @@ class Flow(FunctionalFlow):
     @property
     def degree(self):
         return self._dynamics.features.degree
+
+    @property
+    def christoffel_bound(self):
+        """Supremum on the unit ball of the sum of squared orthonormal basis functions."""
+        return self._dynamics.features.christoffel_bound
+
+    @property
+    def training_rmse(self):
+        """RMS Euclidean field error on the fitting states, from the QR residual."""
+        return self._dynamics.training_rmse
+
+    @property
+    def sample_count(self):
+        return self._dynamics.sample_count
 
     def velocity(self, states):
         """Return the fitted velocity at reduced coordinates of shape [...,N]."""
@@ -215,40 +312,141 @@ class System:
         self.radius = positive_real(radius, "radius")
         self.quadrature = quadrature
 
-    @torch.no_grad()
-    def fit(self, *, degree=2, samples=10_000, batch_size=4096, seed=0, device="cpu", dtype=None):
-        """Fit NGF velocities at sampled states by blockwise least squares."""
-        samples = positive_integer(samples, "samples")
-        batch_size = positive_integer(batch_size, "batch_size")
-        seed = positive_integer(seed, "seed", minimum=0)
-        device, dtype = compute_device(device), floating_dtype(dtype)
+    def recommended_samples(self, degree):
+        """Sample count with a stable sampled Gram matrix with probability at least 1 - 2/n."""
+        features = _BallPolynomials(
+            self.basis.dimension, degree, device=torch.device("cpu"), dtype=torch.float64
+        )
+        return _stable_sample_count(features.christoffel_bound, features.size)
+
+    def _reference(self, device, dtype):
         typed_radius = torch.tensor(self.radius, dtype=dtype, device="cpu")
         if not bool(torch.isfinite(typed_radius) & (typed_radius > 0)):
             raise ValueError("radius must be representable as a positive finite number in dtype.")
-        reference = GalerkinField(
+        return GalerkinField(
             basis=self.basis, weak=self.weak, quadrature=self.quadrature, device=device, dtype=dtype
         )
+
+    def _sampled_blocks(self, reference, samples, batch_size, seed):
+        generator = torch.Generator(device=reference.device).manual_seed(seed)
+        for start in range(0, samples, batch_size):
+            unit_states = sample_unit_ball(
+                min(batch_size, samples - start),
+                reference.dimension,
+                generator=generator,
+                device=reference.device,
+                dtype=reference.dtype,
+                radius=self.radius,
+            )
+            velocities = reference(self.radius * unit_states)
+            if not bool(torch.isfinite(velocities).all()):
+                raise FloatingPointError("The reference field returned nonfinite targets.")
+            yield unit_states, velocities
+
+    @torch.no_grad()
+    def sample(self, samples, *, batch_size=4096, seed=0, device="cpu", dtype=None):
+        """Draw uniform states in the open ball and their reference Galerkin velocities."""
+        samples = positive_integer(samples, "samples")
+        batch_size = positive_integer(batch_size, "batch_size")
+        seed = positive_integer(seed, "seed", minimum=0)
+        reference = self._reference(compute_device(device), floating_dtype(dtype))
+        blocks = list(self._sampled_blocks(reference, samples, batch_size, seed))
+        states = self.radius * torch.cat([states for states, _ in blocks])
+        return Samples(states, torch.cat([velocities for _, velocities in blocks]))
+
+    @torch.no_grad()
+    def fit(
+        self,
+        *,
+        degree=2,
+        data=None,
+        samples=None,
+        batch_size=4096,
+        seed=None,
+        device=None,
+        dtype=None,
+    ):
+        """Fit NGF velocities at sampled states by blockwise least squares."""
+        degree = positive_integer(degree, "degree")
+        return self._fit((degree,), data, samples, batch_size, seed, device, dtype)[degree]
+
+    @torch.no_grad()
+    def fit_degrees(
+        self,
+        degrees,
+        *,
+        data=None,
+        samples=None,
+        batch_size=4096,
+        seed=None,
+        device=None,
+        dtype=None,
+    ):
+        """Fit every degree from one factorization at the largest degree."""
+        degrees = tuple(degrees)
+        if not degrees:
+            raise ValueError("Provide at least one degree.")
+        degrees = tuple(positive_integer(degree, "degree") for degree in degrees)
+        return self._fit(degrees, data, samples, batch_size, seed, device, dtype)
+
+    def _fit(self, degrees, data, samples, batch_size, seed, device, dtype):
+        degrees = sorted(set(degrees))
+        batch_size = positive_integer(batch_size, "batch_size")
+        if data is None:
+            seed = 0 if seed is None else positive_integer(seed, "seed", minimum=0)
+            device = compute_device("cpu" if device is None else device)
+            dtype = floating_dtype(dtype)
+        else:
+            if not isinstance(data, Samples):
+                raise TypeError("data must be a Samples instance.")
+            if any(value is not None for value in (samples, seed, device, dtype)):
+                raise ValueError("With data, samples, seed, device and dtype come from data.")
+            device, dtype = data.device, data.dtype
+        reference = self._reference(device, dtype)
         features = _BallPolynomials(
-            reference.dimension, degree, device=reference.device, dtype=dtype
+            reference.dimension, degrees[-1], device=reference.device, dtype=dtype
         )
+        if data is None:
+            if samples is None:
+                samples = _stable_sample_count(features.christoffel_bound, features.size)
+            samples = positive_integer(samples, "samples")
+            blocks = (
+                (features(unit_states), velocities / self.radius)
+                for unit_states, velocities in self._sampled_blocks(
+                    reference, samples, batch_size, seed
+                )
+            )
+        else:
+            if data.dimension != reference.dimension:
+                raise ValueError(f"data must have {reference.dimension} reduced coordinates.")
+            norms = torch.linalg.vector_norm(data.states, dim=-1)
+            if not bool((norms < self.radius).all()):
+                raise ValueError("data states must lie strictly inside the open ball.")
+            samples = len(data)
+            blocks = (
+                (features(states / self.radius), velocities / self.radius)
+                for states, velocities in zip(
+                    data.states.split(batch_size), data.velocities.split(batch_size)
+                )
+            )
         if samples < features.size:
             raise ValueError(f"Use at least {features.size} samples for this polynomial basis.")
-        generator = torch.Generator(device=reference.device).manual_seed(seed)
 
-        def blocks():
-            for start in range(0, samples, batch_size):
-                unit_states = sample_unit_ball(
-                    min(batch_size, samples - start),
-                    reference.dimension,
-                    generator=generator,
-                    device=reference.device,
-                    dtype=dtype,
-                    radius=self.radius,
+        triangular, transformed, residual, count = _compress(blocks)
+        flows = {}
+        for degree in degrees:
+            size = features.sizes[degree]
+            coefficients = _solution(triangular[:size, :size], transformed[:size])
+            # The leading columns are the nested basis of degree at most `degree`.
+            square = residual + transformed[size:].square().sum()
+            rmse = self.radius * (square / count).sqrt()
+            basis = features
+            if degree != degrees[-1]:
+                basis = _BallPolynomials(
+                    reference.dimension, degree, device=reference.device, dtype=dtype
                 )
-                targets = reference(self.radius * unit_states) / self.radius
-                if not bool(torch.isfinite(targets).all()):
-                    raise FloatingPointError("The reference field returned nonfinite targets.")
-                yield features(unit_states), targets
-
-        field = _PolynomialField(features, _least_squares(blocks()), self.radius)
-        return Flow(reference, field, radius=self.radius)
+            field = _PolynomialField(
+                basis, coefficients, self.radius, training_rmse=rmse, sample_count=count
+            )
+            flows[degree] = Flow(reference, field, radius=self.radius)
+        return flows
