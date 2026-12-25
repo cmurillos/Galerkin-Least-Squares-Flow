@@ -1,0 +1,127 @@
+name: Archive thesis revisions (2026)
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/archive-thesis-2026.yml']
+
+permissions:
+  contents: write
+
+jobs:
+  archive:
+    if: github.repository == 'cmurillos/Galerkin-Least-Squares-Flow' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Preserve the original commit IDs without moving existing tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          create_tag() {
+            local tag="$1" sha="$2" actual
+            if ! gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --silent 2>/dev/null; then
+              gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+                -f "ref=refs/tags/$tag" -f "sha=$sha" --silent
+            fi
+            actual=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object.sha')
+            test "$actual" = "$sha"
+            echo "$tag -> $actual"
+          }
+          create_tag tesis-2026-glsf d9bb1cbc9747d45a25ef4ff73836487c4e8817fe
+          create_tag tesis-2026-cap6 dd2dbd7230957e6398d2f695d540ed3b21f7fa55
+          mkdir -p experiments/tesis_cap6 reproducibility/tesis-2026
+          fetch_file() {
+            local revision="$1" path="$2"
+            gh api "repos/$GITHUB_REPOSITORY/contents/$path?ref=$revision" -H 'Accept: application/vnd.github.raw+json' > "$path"
+            test -s "$path"
+          }
+          for file in GLSF_experimentos_cap6.ipynb experimentos_tesis.py figuras_tesis.py README.md; do
+            fetch_file dd2dbd7230957e6398d2f695d540ed3b21f7fa55 "experiments/tesis_cap6/$file"
+          done
+          for file in README.md requirements.txt verify.py; do
+            fetch_file 049f068caaef4c06aece09b31e4d2b4aba5c827c "reproducibility/tesis-2026/$file"
+          done
+          test "$(git hash-object experiments/tesis_cap6/GLSF_experimentos_cap6.ipynb)" = 2b577786620646700cde1723a1950b241a3c055e
+          test "$(git hash-object experiments/tesis_cap6/experimentos_tesis.py)" = b472019dc3eeebaee3220a02b68c64660942d719
+          test "$(git hash-object experiments/tesis_cap6/figuras_tesis.py)" = c606c3e3b76f731097a3ca8735aa1a84cc5eb0e8
+          fetch_file dd2dbd7230957e6398d2f695d540ed3b21f7fa55 LICENSE
+          fetch_file dd2dbd7230957e6398d2f695d540ed3b21f7fa55 LICENSE-GNS
+          sed -e 's#](requirements.txt)#](reproducibility/tesis-2026/requirements.txt)#g' -e 's#](verify.py)#](reproducibility/tesis-2026/verify.py)#g' reproducibility/tesis-2026/README.md > README.md
+          cat > "reproducibility/tesis-2026/linux-cpu-py312.txt" <<'LOCK'
+          # Linux x86_64, CPython 3.12.16, CPU. Recorded by pip freeze after pip check.
+          # https://github.com/cmurillos/Galerkin-Least-Squares-Flow/actions/runs/51815542997
+          # Install torch==2.15.0 from https://download.pytorch.org/whl/cpu first.
+          # Verification environment. The original Colab runtime was not frozen.
+          contourpy==1.4.0
+          cycler==0.12.1
+          filelock==4.6.1
+          fonttools==4.69.1
+          fsspec==2026.9.0
+          galerkin-least-squares-flow @ git+https://github.com/cmurillos/Galerkin-Least-Squares-Flow.git@d9bb1cbc9747d45a25ef4ff73836487c4e8817fe
+          iniconfig==2.3.1
+          Jinja2==3.1.6
+          kiwisolver==1.5.1
+          markdown-it-py==4.4.0
+          MarkupSafe==3.0.3
+          matplotlib==3.10.8
+          mdurl==0.1.2
+          meshio==5.3.5
+          mpmath==1.3.0
+          networkx==3.7
+          numerical-galerkin-field @ git+https://github.com/cmurillos/Numerical-Galerkin-Field.git@9bc9fc5cd05fd6d61659d2abe0ad8c1ef7c08936
+          numpy==2.5.5
+          packaging==26.4
+          pillow==13.0.0
+          pluggy==1.7.0
+          Pygments==2.21.1
+          pyparsing==3.3.4
+          pytest==9.2.0
+          python-dateutil==4.0.0
+          rich==15.0.0
+          scikit-fem==12.0.2
+          scipy==1.18.1
+          setuptools==78.1.0
+          sympy==1.14.0
+          torch==2.15.0+cpu
+          typing_extensions==4.16.0
+          tzdata==2026.6
+          LOCK
+          cat >> README.md <<'GUIDE'
+
+          ## Versiones de la verificación en Linux
+
+          En Linux x86_64 con CPython 3.12.16, puedes instalar el entorno registrado por
+          [pip freeze durante la verificación de CPU](https://github.com/cmurillos/Galerkin-Least-Squares-Flow/actions/runs/51815542997).
+          Tras instalar PyTorch desde su índice de CPU, sustituye el paso de instalación de
+          `requirements.txt` por `python -m pip install -r reproducibility/tesis-2026/linux-cpu-py312.txt`.
+          Este archivo contiene también las dependencias indirectas y las de prueba.
+          GUIDE
+
+          zip -q -r tesis-2026-verificacion.zip README.md LICENSE LICENSE-GNS experiments reproducibility
+          unzip -tq tesis-2026-verificacion.zip
+          cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
+          # Código del capítulo 6
+
+          *Aproximación de operadores de evolución lineales mediante flujos neuronales*  
+          Carlos Andrés Murillo Sánchez · Universidad Nacional de Colombia, sede Manizales
+
+          Esta publicación reúne las revisiones citadas en la tesis. La fecha de publicación corresponde al archivo de estas revisiones. Los commits conservan sus fechas y contenidos originales.
+
+          | Referencia | Revisión | Etiqueta |
+          | --- | --- | --- |
+          | [39] GLSF 0.1.0 | [d9bb1cb](https://github.com/cmurillos/Galerkin-Least-Squares-Flow/tree/d9bb1cbc9747d45a25ef4ff73836487c4e8817fe) | tesis-2026-glsf |
+          | [40] Experimentos y figuras | [dd2dbd7](https://github.com/cmurillos/Galerkin-Least-Squares-Flow/tree/dd2dbd7230957e6398d2f695d540ed3b21f7fa55/experiments/tesis_cap6) | tesis-2026-cap6 |
+          | [41] NGF | [9bc9fc5](https://github.com/cmurillos/Numerical-Galerkin-Field/tree/9bc9fc5cd05fd6d61659d2abe0ad8c1ef7c08936) | tesis-2026-ngf |
+
+          El [cuaderno original](https://github.com/cmurillos/Galerkin-Least-Squares-Flow/blob/dd2dbd7230957e6398d2f695d540ed3b21f7fa55/experiments/tesis_cap6/GLSF_experimentos_cap6.ipynb) instala la revisión indicada de GLSF, que fija la de NGF. El código fuente de esta publicación corresponde a la revisión que incluye el capítulo 6.
+
+          ## Verificación independiente
+
+          El archivo adjunto `tesis-2026-verificacion.zip` incluye el cuaderno y sus dos módulos originales junto con la [guía y el verificador](https://github.com/cmurillos/Galerkin-Least-Squares-Flow/tree/049f068caaef4c06aece09b31e4d2b4aba5c827c/reproducibility/tesis-2026) añadidos para facilitar la reproducción. Descomprímelo y sigue la guía desde la raíz. Se necesitan Git, Python 3.12 y conexión a internet para instalar los paquetes.
+
+          El ZIP incluye las versiones registradas en la [verificación de CPU](https://github.com/cmurillos/Galerkin-Least-Squares-Flow/actions/runs/51815542997). En esa ejecución se comprobaron los cuatro problemas y pasaron 300 pruebas de los dos paquetes. Se omitieron cuatro pruebas que requieren CUDA. Las tablas de rendimiento dependen de la máquina y se obtienen mediante el modo completo del cuaderno.
+          NOTES
+          gh release create tesis-2026-cap6 --verify-tag --repo "$GITHUB_REPOSITORY" --latest=false --title "Tesis de grado 2026" --notes-file "$RUNNER_TEMP/notes.md" tesis-2026-verificacion.zip
