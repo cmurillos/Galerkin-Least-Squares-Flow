@@ -16,6 +16,8 @@ usa estas revisiones. El desarrollo posterior continúa en `main`.
 | [40] | [Cuaderno del capítulo 6](https://github.com/cmurillos/Galerkin-Least-Squares-Flow/blob/dd2dbd7230957e6398d2f695d540ed3b21f7fa55/experiments/tesis_cap6/GLSF_experimentos_cap6.ipynb) y módulos | [`dd2dbd7`](https://github.com/cmurillos/Galerkin-Least-Squares-Flow/tree/dd2dbd7230957e6398d2f695d540ed3b21f7fa55/experiments/tesis_cap6) |
 | [41] | Numerical Galerkin Field | [`9bc9fc5`](https://github.com/cmurillos/Numerical-Galerkin-Field/tree/9bc9fc5cd05fd6d61659d2abe0ad8c1ef7c08936) |
 
+La publicación [Tesis de grado 2026](https://github.com/cmurillos/Galerkin-Least-Squares-Flow/releases/tag/tesis-2026-cap6) incluye el
+[ZIP de verificación](https://github.com/cmurillos/Galerkin-Least-Squares-Flow/releases/download/tesis-2026-cap6/tesis-2026-verificacion.zip).
 Para verificar los resultados, consulta la [guía de reproducción](reproducibility/tesis-2026/README.md).
 El entorno de la tesis instala los dos paquetes desde sus revisiones originales.
 La versión del paquete por sí sola no identifica el código de NGF.

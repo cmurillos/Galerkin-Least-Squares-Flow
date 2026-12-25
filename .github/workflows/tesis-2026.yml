@@ -28,14 +28,14 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: '3.12.16'
       - name: Install the historical GLSF and NGF in isolation
         run: |
           python -m venv "$RUNNER_TEMP/thesis"
           source "$RUNNER_TEMP/thesis/bin/activate"
           echo "$VIRTUAL_ENV/bin" >> "$GITHUB_PATH"
           python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.15.0
-          python -m pip install -r reproducibility/tesis-2026/requirements.txt pytest==9.2.0
+          python -m pip install -r reproducibility/tesis-2026/linux-cpu-py312.txt
           python -m pip check
           python -m pip freeze
       - name: Check the original chapter on CPU

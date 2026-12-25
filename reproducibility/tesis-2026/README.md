@@ -52,3 +52,25 @@ tablas y figuras completas se debe ejecutar el protocolo del cuaderno.
 La [verificación automatizada](https://github.com/cmurillos/Galerkin-Least-Squares-Flow/actions/workflows/tesis-2026.yml)
 incluye las pruebas originales de ambos paquetes. Los cambios posteriores de NGF
 se prueban en su propio entorno y no sustituyen estas revisiones.
+
+## Versiones de la verificación en Linux
+
+En Linux x86_64 con CPython 3.12.16, puedes instalar el entorno registrado por
+[pip freeze durante la verificación de CPU](https://github.com/cmurillos/Galerkin-Least-Squares-Flow/actions/runs/51815542997).
+Tras instalar PyTorch desde su índice de CPU, sustituye el paso de instalación de
+`requirements.txt` por `python -m pip install -r reproducibility/tesis-2026/linux-cpu-py312.txt`.
+Este archivo contiene también las dependencias indirectas y las de prueba.
+
+## Archivo de la tesis
+
+La publicación [Tesis de grado 2026](https://github.com/cmurillos/Galerkin-Least-Squares-Flow/releases/tag/tesis-2026-cap6)
+identifica las revisiones con las etiquetas `tesis-2026-glsf`, `tesis-2026-cap6` y `tesis-2026-ngf`.
+Para futuras correcciones, conserva estas etiquetas y crea una versión distinta.
+El archivo [tesis-2026-verificacion.zip](https://github.com/cmurillos/Galerkin-Least-Squares-Flow/releases/download/tesis-2026-cap6/tesis-2026-verificacion.zip)
+contiene los experimentos originales y la verificación independiente.
+
+SHA-256 del archivo publicado
+
+```text
+d016679b3a86ba0d70c58b2438501eba129795d06ce4aac24f516c8870d3ae84
+```
