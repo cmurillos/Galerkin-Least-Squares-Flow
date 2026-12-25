@@ -5,6 +5,21 @@ integrates the fitted field to obtain a local flow. Numerical Galerkin Field
 (NGF) supplies the reference velocities, the physical basis and the Taylor
 integrator.
 
+## Reproducibilidad de la tesis de grado de 2026
+
+El capítulo 6 de *Aproximación de operadores de evolución lineales mediante flujos neuronales*
+usa estas revisiones. El desarrollo posterior continúa en `main`.
+
+| Referencia | Código original | Revisión |
+| --- | --- | --- |
+| [39] | GLSF 0.1.0 | [`d9bb1cb`](https://github.com/cmurillos/Galerkin-Least-Squares-Flow/tree/d9bb1cbc9747d45a25ef4ff73836487c4e8817fe) |
+| [40] | [Cuaderno del capítulo 6](https://github.com/cmurillos/Galerkin-Least-Squares-Flow/blob/dd2dbd7230957e6398d2f695d540ed3b21f7fa55/experiments/tesis_cap6/GLSF_experimentos_cap6.ipynb) y módulos | [`dd2dbd7`](https://github.com/cmurillos/Galerkin-Least-Squares-Flow/tree/dd2dbd7230957e6398d2f695d540ed3b21f7fa55/experiments/tesis_cap6) |
+| [41] | Numerical Galerkin Field | [`9bc9fc5`](https://github.com/cmurillos/Numerical-Galerkin-Field/tree/9bc9fc5cd05fd6d61659d2abe0ad8c1ef7c08936) |
+
+Para verificar los resultados, consulta la [guía de reproducción](reproducibility/tesis-2026/README.md).
+El entorno de la tesis instala los dos paquetes desde sus revisiones originales.
+La versión del paquete por sí sola no identifica el código de NGF.
+
 ## Installation
 
 ```bash

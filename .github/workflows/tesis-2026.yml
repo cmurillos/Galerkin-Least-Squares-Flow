@@ -1,0 +1,50 @@
+name: Thesis 2026 compatibility
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'reproducibility/tesis-2026/**'
+      - 'experiments/tesis_cap6/**'
+      - 'pyproject.toml'
+      - '.github/workflows/tesis-2026.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      MPLBACKEND: Agg
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the historical GLSF and NGF in isolation
+        run: |
+          python -m venv "$RUNNER_TEMP/thesis"
+          source "$RUNNER_TEMP/thesis/bin/activate"
+          echo "$VIRTUAL_ENV/bin" >> "$GITHUB_PATH"
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.15.0
+          python -m pip install -r reproducibility/tesis-2026/requirements.txt pytest==9.2.0
+          python -m pip check
+          python -m pip freeze
+      - name: Check the original chapter on CPU
+        run: python reproducibility/tesis-2026/verify.py
+      - name: Test the two original packages using their own test suites
+        run: |
+          git clone --quiet --filter=blob:none --no-checkout https://github.com/cmurillos/Galerkin-Least-Squares-Flow.git "$RUNNER_TEMP/glsf"
+          git -C "$RUNNER_TEMP/glsf" checkout --quiet --detach d9bb1cbc9747d45a25ef4ff73836487c4e8817fe
+          git clone --quiet --filter=blob:none --no-checkout https://github.com/cmurillos/Numerical-Galerkin-Field.git "$RUNNER_TEMP/ngf"
+          git -C "$RUNNER_TEMP/ngf" checkout --quiet --detach 9bc9fc5cd05fd6d61659d2abe0ad8c1ef7c08936
+          (cd "$RUNNER_TEMP/glsf" && python -m pytest -q)
+          (cd "$RUNNER_TEMP/ngf" && python -m pytest -q)
